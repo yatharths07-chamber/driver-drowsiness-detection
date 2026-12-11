@@ -1,4 +1,4 @@
-streamlit
+﻿streamlit
 streamlit-webrtc
 av
 mediapipe
