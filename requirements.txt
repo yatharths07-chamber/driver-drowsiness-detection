@@ -1,0 +1,9 @@
+streamlit
+streamlit-webrtc
+av
+mediapipe
+opencv-python-headless
+numpy
+pandas
+scikit-learn
+matplotlib
