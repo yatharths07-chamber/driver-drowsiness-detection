@@ -1,7 +1,7 @@
 """Streamlit Multi-Tab Dashboard for Real-Time Driver Drowsiness Detection.
 
 Designed for CBSE Class 12 Artificial Intelligence (Subject Code 843) Practical Exam.
-Supports both local execution and Streamlit Community Cloud via WebRTC.
+Cloud-ready HTTPS camera mode + local evaluation and viva notes.
 """
 
 from __future__ import annotations
@@ -9,22 +9,19 @@ from __future__ import annotations
 import base64
 import os
 from pathlib import Path
-import threading
-import time
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 _mpl_dir = PROJECT_ROOT / ".cache" / "matplotlib"
 _mpl_dir.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("MPLCONFIGDIR", str(_mpl_dir))
 
-import av
 import cv2
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import streamlit as st
-from streamlit_webrtc import VideoProcessorBase, WebRtcMode, webrtc_streamer
 
-from alarm import DEFAULT_ALARM_PATH, OfflineAlarmPlayer
+from alarm import DEFAULT_ALARM_PATH
 from detector import FaceMeshDrowsinessDetector
 from evaluation import (
     SKLEARN_AVAILABLE,
@@ -83,7 +80,7 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
 def play_browser_alarm(wav_path: Path) -> None:
-    """Trigger non-blocking HTML5 audio playback in the user's browser."""
+    """Trigger HTML5 audio playback in the user's browser."""
     if not wav_path.exists():
         return
     b64 = base64.b64encode(wav_path.read_bytes()).decode("utf-8")
@@ -93,79 +90,19 @@ def play_browser_alarm(wav_path: Path) -> None:
     )
 
 
-class DrowsinessVideoProcessor(VideoProcessorBase):
-    """WebRTC frame processor wrapping FaceMeshDrowsinessDetector."""
-
-    def __init__(self) -> None:
-        self.detector = FaceMeshDrowsinessDetector()
-        self.lock = threading.Lock()
-        self.ear_threshold = 0.23
-        self.time_threshold_sec = 2.0
-        self.mar_threshold = 0.60
-        self.latest_metrics = {
-            "ear": 0.0,
-            "mar": 0.0,
-            "blink_count": 0,
-            "yawn_count": 0,
-            "drowsy_sec": 0.0,
-            "consecutive_frames": 0,
-            "is_drowsy": False,
-            "face_detected": False,
-            "ear_history": [],
-        }
-
-    def update_thresholds(self, ear: float, time_sec: float, mar: float) -> None:
-        with self.lock:
-            self.ear_threshold = ear
-            self.time_threshold_sec = time_sec
-            self.mar_threshold = mar
-
-    def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
-        img_bgr = frame.to_ndarray(format="bgr24")
-        img_bgr = cv2.flip(img_bgr, 1)
-
-        with self.lock:
-            ear_t = self.ear_threshold
-            time_t = self.time_threshold_sec
-            mar_t = self.mar_threshold
-
-        result = self.detector.process_frame(
-            frame_bgr=img_bgr,
-            ear_threshold=ear_t,
-            time_threshold_sec=time_t,
-            mar_threshold=mar_t,
-        )
-
-        with self.lock:
-            self.latest_metrics = {
-                "ear": result.ear,
-                "mar": result.mar,
-                "blink_count": result.blink_count,
-                "yawn_count": result.yawn_count,
-                "drowsy_sec": result.drowsy_duration_sec,
-                "consecutive_frames": result.consecutive_drowsy_frames,
-                "is_drowsy": result.is_drowsy,
-                "face_detected": result.face_detected,
-                "ear_history": list(result.ear_history),
-            }
-
-        out_bgr = cv2.cvtColor(result.annotated_frame_rgb, cv2.COLOR_RGB2BGR)
-        return av.VideoFrame.from_ndarray(out_bgr, format="bgr24")
-
-
 def render_status_banner(container, status: str, detail: str = "") -> None:
     if status == "drowsy":
         html = f'<div class="status-banner status-drowsy">DROWSINESS DETECTED!<div style="font-size:0.85rem;font-weight:500;margin-top:4px;">{detail}</div></div>'
     elif status == "safe":
         html = f'<div class="status-banner status-safe">ALERT - SAFE<div style="font-size:0.85rem;font-weight:500;margin-top:4px;">{detail}</div></div>'
     else:
-        html = f'<div class="status-banner status-standby">STANDBY - CAMERA OFF<div style="font-size:0.85rem;font-weight:500;margin-top:4px;">{detail}</div></div>'
+        html = f'<div class="status-banner status-standby">STANDBY - READY<div style="font-size:0.85rem;font-weight:500;margin-top:4px;">{detail}</div></div>'
     container.markdown(html, unsafe_allow_html=True)
 
 
 def render_ear_chart(container, history: list[float], ear_threshold: float) -> None:
     if not history:
-        container.info("Click START on the webcam widget to stream live EAR readings (last 100 frames).")
+        container.info("Capture a webcam frame above to plot EAR readings against the threshold.")
         return
 
     chart_df = pd.DataFrame(
@@ -178,10 +115,13 @@ def render_ear_chart(container, history: list[float], ear_threshold: float) -> N
 
 
 def main() -> None:
-    alarm_player = OfflineAlarmPlayer(DEFAULT_ALARM_PATH)
+    if "detector" not in st.session_state:
+        st.session_state.detector = FaceMeshDrowsinessDetector()
+    if "ear_history" not in st.session_state:
+        st.session_state.ear_history = []
 
     with st.sidebar:
-        st.markdown('<span class="offline-pill">CLOUD & OFFLINE READY</span>', unsafe_allow_html=True)
+        st.markdown('<span class="offline-pill">CLOUD HTTPS CAMERA READY</span>', unsafe_allow_html=True)
         st.title("Detection Settings")
         st.caption("CBSE Class 12 AI (Code 843) Practical Project")
 
@@ -214,6 +154,10 @@ def main() -> None:
             if DEFAULT_ALARM_PATH.exists():
                 st.audio(str(DEFAULT_ALARM_PATH), format="audio/wav")
 
+        if st.button("Reset EAR History", use_container_width=True):
+            st.session_state.ear_history = []
+            st.rerun()
+
     st.title("Real-Time Driver Drowsiness Detection System")
     st.caption(
         "Computer Vision Dashboard using MediaPipe Face Mesh, OpenCV, Scikit-Learn & Streamlit"
@@ -228,7 +172,7 @@ def main() -> None:
     )
 
     # ------------------------------------------------------------------
-    # TAB 1: LIVE DROWSINESS MONITOR (WebRTC for Cloud & Local Browsers)
+    # TAB 1: LIVE DROWSINESS MONITOR (Direct Browser HTTPS Camera)
     # ------------------------------------------------------------------
     with tab_live:
         st.info(
@@ -238,88 +182,75 @@ def main() -> None:
 
         left_col, right_col = st.columns([1.45, 1.0])
         with left_col:
-            ctx = webrtc_streamer(
-                key="drowsiness-detector",
-                mode=WebRtcMode.SENDRECV,
-                video_processor_factory=DrowsinessVideoProcessor,
-                media_stream_constraints={"video": True, "audio": False},
-                async_processing=True,
-                rtc_configuration={
-                    "iceServers": [
-                        {"urls": ["stun:stun.l.google.com:19302"]},
-                        {"urls": ["stun:stun1.l.google.com:19302"]},
-                        {
-                            "urls": [
-                                "turn:openrelay.metered.ca:80",
-                                "turn:openrelay.metered.ca:443",
-                                "turn:openrelay.metered.ca:443?transport=tcp",
-                            ],
-                            "username": "openrelayproject",
-                            "credential": "openrelayproject",
-                        },
-                    ]
-                },
-               
+            camera_photo = st.camera_input(
+                "Take a snapshot to analyze eye closure (EAR) and yawning (MAR)"
             )
+            annotated_slot = st.empty()
 
         with right_col:
             banner_slot = st.empty()
             metrics_slot = st.empty()
-            alarm_slot = st.empty()
 
-        st.subheader("Live EAR Trend (Last 100 Frames)")
+        st.subheader("EAR Trend History")
         chart_slot = st.empty()
 
-        if ctx.video_processor:
-            ctx.video_processor.update_thresholds(
-                ear_threshold, time_threshold_sec, mar_threshold
+        if camera_photo is not None:
+            file_bytes = np.asarray(bytearray(camera_photo.read()), dtype=np.uint8)
+            frame_bgr = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+
+            # Use time_threshold_sec=0.0 in snapshot mode so single closed-eye frames immediately trigger alert
+            result = st.session_state.detector.process_frame(
+                frame_bgr=frame_bgr,
+                ear_threshold=ear_threshold,
+                time_threshold_sec=0.0,
+                mar_threshold=mar_threshold,
             )
-            while ctx.state.playing:
-                with ctx.video_processor.lock:
-                    m = dict(ctx.video_processor.latest_metrics)
 
-                if not m["face_detected"]:
-                    render_status_banner(
-                        banner_slot,
-                        "standby",
-                        "Position your face clearly in front of the camera.",
-                    )
-                elif m["is_drowsy"]:
-                    render_status_banner(
-                        banner_slot,
-                        "drowsy",
-                        f"Sustained closure/yawn: {m['drowsy_sec']:.1f}s ({m['consecutive_frames']} frames)",
-                    )
-                    if enable_alarm:
-                        with alarm_slot:
-                            play_browser_alarm(DEFAULT_ALARM_PATH)
-                else:
-                    render_status_banner(
-                        banner_slot,
-                        "safe",
-                        "Driver is attentive and alert.",
-                    )
-                    alarm_slot.empty()
+            st.session_state.ear_history.append(result.ear)
+            if len(st.session_state.ear_history) > 100:
+                st.session_state.ear_history = st.session_state.ear_history[-100:]
 
-                with metrics_slot.container():
-                    c1, c2 = st.columns(2)
-                    c1.metric("Current EAR", f"{m['ear']:.3f}", delta=f"Thresh {ear_threshold:.2f}")
-                    c2.metric("Current MAR", f"{m['mar']:.3f}", delta=f"Thresh {mar_threshold:.2f}")
-                    c3, c4 = st.columns(2)
-                    c3.metric("Blink Counter", f"{m['blink_count']}")
-                    c4.metric("Yawn Counter", f"{m['yawn_count']}")
-                    st.caption(
-                        f"Drowsy Timer: **{m['drowsy_sec']:.2f}s / {time_threshold_sec:.1f}s** | "
-                        f"Consecutive Drowsy Frames: **{m['consecutive_frames']}**"
-                    )
+            annotated_slot.image(
+                result.annotated_frame_rgb,
+                caption="MediaPipe Face Mesh Eye & Mouth Landmarks",
+                use_container_width=True,
+            )
 
-                render_ear_chart(chart_slot, m["ear_history"], ear_threshold)
-                time.sleep(0.15)
+            if not result.face_detected:
+                render_status_banner(
+                    banner_slot,
+                    "standby",
+                    "No face detected. Ensure good lighting and look toward the camera.",
+                )
+            elif result.is_drowsy or result.ear < ear_threshold or result.mar > mar_threshold:
+                render_status_banner(
+                    banner_slot,
+                    "drowsy",
+                    f"Low EAR ({result.ear:.3f}) or High MAR ({result.mar:.3f}) detected!",
+                )
+                if enable_alarm:
+                    play_browser_alarm(DEFAULT_ALARM_PATH)
+            else:
+                render_status_banner(
+                    banner_slot,
+                    "safe",
+                    "Driver is attentive and alert.",
+                )
+
+            with metrics_slot.container():
+                c1, c2 = st.columns(2)
+                c1.metric("Current EAR", f"{result.ear:.3f}", delta=f"Thresh {ear_threshold:.2f}")
+                c2.metric("Current MAR", f"{result.mar:.3f}", delta=f"Thresh {mar_threshold:.2f}")
+                c3, c4 = st.columns(2)
+                c3.metric("Blink Counter", f"{result.blink_count}")
+                c4.metric("Yawn Counter", f"{result.yawn_count}")
+
+            render_ear_chart(chart_slot, st.session_state.ear_history, ear_threshold)
         else:
             render_status_banner(
                 banner_slot,
                 "standby",
-                "Click START on the video feed to monitor driver alertness.",
+                "Click 'Take Photo' on the camera widget to test drowsiness detection.",
             )
             with metrics_slot.container():
                 c1, c2 = st.columns(2)
@@ -328,7 +259,7 @@ def main() -> None:
                 c3, c4 = st.columns(2)
                 c3.metric("Blink Counter", "0")
                 c4.metric("Yawn Counter", "0")
-            render_ear_chart(chart_slot, [], ear_threshold)
+            render_ear_chart(chart_slot, st.session_state.ear_history, ear_threshold)
 
     # ------------------------------------------------------------------
     # TAB 2: MODEL EVALUATION & METRICS
